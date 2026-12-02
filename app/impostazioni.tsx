@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { View, Text, TextInput, Pressable, StyleSheet, ScrollView, Switch, Platform } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { useAuth } from "@/src/context/AuthContext";
@@ -25,6 +25,12 @@ import {
   type PreferenzeNotificheEventi,
   type TipoNotificaEvento,
 } from "@/src/lib/pushEventi";
+import {
+  ORARIO_CERTIFICATI_DEFAULT, ORARIO_CERTIFICATI_MAX, ORARIO_CERTIFICATI_MIN, ORARIO_CERTIFICATI_PASSO,
+  formattaOrario, leggiOrarioCertificati, salvaOrarioCertificati,
+} from "@/src/lib/orarioCertificati";
+import { salvaStatoPromptNotifiche } from "@/src/lib/promptNotificheStato";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const PROVIDER_CODICI = ["GEMINI", "GROQ", "OPENROUTER"] as const;
 
@@ -38,6 +44,9 @@ export default function Impostazioni() {
   const [intervalloTesto, setIntervalloTesto] = useState(String(IMPOSTAZIONI_NOTIFICHE_DEFAULT.intervalloMinuti));
   const [pushCertificatiAttivo, setPushCertificatiAttivo] = useState(false);
   const [caricandoPush, setCaricandoPush] = useState(false);
+  const [orarioCertificati, setOrarioCertificati] = useState(ORARIO_CERTIFICATI_DEFAULT);
+  const orarioSalvato = useRef(ORARIO_CERTIFICATI_DEFAULT);
+  const timerOrario = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [prefEventi, setPrefEventi] = useState<PreferenzeNotificheEventi>({ disponibile: false, partita_live: false, convocazioni: false });
   const [caricandoEventi, setCaricandoEventi] = useState(false);
   const [residueAI, setResidueAI] = useState<number | null>(null);
@@ -58,6 +67,9 @@ export default function Impostazioni() {
     setNotificheEsercizio(imp);
     setIntervalloTesto(String(imp.intervalloMinuti));
     setPushCertificatiAttivo(await statoAbbonamentoPushCertificati().catch(() => false));
+    const orario = await leggiOrarioCertificati();
+    orarioSalvato.current = orario;
+    setOrarioCertificati(orario);
     setPrefEventi(await leggiPreferenzeNotificheEventi());
   }, [team, puoScrivere, isSuperuser]);
 
@@ -68,12 +80,32 @@ export default function Impostazioni() {
     try {
       if (attiva) await attivaNotifichePushCertificati();
       else await disattivaNotifichePushCertificati();
+      // Se le spegne lui, all'avvio non vanno riattivate da sole; se le accende, torna tutto come all'inizio.
+      if (attiva) await AsyncStorage.removeItem("push_prompt_stato_v1").catch(() => undefined);
+      else await salvaStatoPromptNotifiche("disattivato");
       setPushCertificatiAttivo(attiva);
     } catch (e) {
       avvisa("Errore", (e as Error).message);
     } finally {
       setCaricandoPush(false);
     }
+  }
+
+  /** Sposta l'orario di un passo (15 minuti): il valore cambia subito e il salvataggio parte dopo un attimo. */
+  function spostaOrario(delta: number) {
+    const nuovo = Math.max(ORARIO_CERTIFICATI_MIN, Math.min(ORARIO_CERTIFICATI_MAX, orarioCertificati + delta * ORARIO_CERTIFICATI_PASSO));
+    if (nuovo === orarioCertificati) return;
+    setOrarioCertificati(nuovo);
+    if (timerOrario.current) clearTimeout(timerOrario.current);
+    timerOrario.current = setTimeout(async () => {
+      try {
+        await salvaOrarioCertificati(nuovo);
+        orarioSalvato.current = nuovo;
+      } catch (e) {
+        setOrarioCertificati(orarioSalvato.current);
+        avvisa("Orario non salvato", (e as Error).message);
+      }
+    }, 600);
   }
 
   async function provaNotifica() {
@@ -192,13 +224,39 @@ export default function Impostazioni() {
           <Text style={styles.sezioneTitolo}>Notifiche push — certificati in scadenza</Text>
           <Text style={styles.nota}>
             {ruolo === "atleta"
-              ? "Se il tuo certificato medico è in scadenza (entro 30 giorni) ricevi una notifica ogni venerdì mattina; se è già scaduto, ogni giorno. Compare nel centro notifiche del telefono, anche ad app chiusa."
-              : "Ogni venerdì mattina ricevi l'elenco delle atlete con certificato medico scaduto o in scadenza entro 30 giorni; per i certificati già scaduti la notifica arriva ogni giorno. Compare nel centro notifiche del telefono, anche ad app chiusa."}
+              ? "Ricevi una notifica dal lunedì al venerdì, all'orario che scegli (predefinito 09:00): dal lunedì al giovedì se il tuo certificato medico è già scaduto, il venerdì anche se scade entro 30 giorni. Mai di sabato e domenica. Compare nel centro notifiche del telefono, anche ad app chiusa."
+              : "Ricevi una notifica dal lunedì al venerdì, all'orario che scegli (predefinito 09:00): dal lunedì al giovedì l'elenco delle atlete con certificato medico già scaduto, il venerdì anche di quelle che scadono entro 30 giorni. Mai di sabato e domenica. Compare nel centro notifiche del telefono, anche ad app chiusa."}
           </Text>
           <View style={styles.rigaNotifiche}>
             <Text style={styles.rigaProviderNome}>Attive su questo dispositivo</Text>
             <Switch value={pushCertificatiAttivo} onValueChange={cambiaPushCertificati} disabled={caricandoPush} trackColor={{ true: brand.colors.brand }} />
           </View>
+          {pushCertificatiAttivo && (
+            <View style={styles.rigaNotifiche}>
+              <Text style={[styles.rigaProviderNome, { width: "auto", flex: 1 }]}>Orario della notifica</Text>
+              <View style={styles.stepperOrario}>
+                <Pressable
+                  style={[styles.stepperTasto, orarioCertificati <= ORARIO_CERTIFICATI_MIN && styles.stepperTastoSpento]}
+                  onPress={() => spostaOrario(-1)}
+                  disabled={orarioCertificati <= ORARIO_CERTIFICATI_MIN}
+                  accessibilityLabel="Anticipa di 15 minuti"
+                  testID="orario-certificati-meno"
+                >
+                  <Text style={styles.stepperSegno}>−</Text>
+                </Pressable>
+                <Text style={styles.stepperValore} testID="orario-certificati-valore">{formattaOrario(orarioCertificati)}</Text>
+                <Pressable
+                  style={[styles.stepperTasto, orarioCertificati >= ORARIO_CERTIFICATI_MAX && styles.stepperTastoSpento]}
+                  onPress={() => spostaOrario(1)}
+                  disabled={orarioCertificati >= ORARIO_CERTIFICATI_MAX}
+                  accessibilityLabel="Posticipa di 15 minuti"
+                  testID="orario-certificati-piu"
+                >
+                  <Text style={styles.stepperSegno}>+</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
           {pushCertificatiAttivo && (
             <Pressable style={styles.bottone} onPress={provaNotifica} disabled={caricandoPush} testID="notifica-di-prova">
               <Text style={styles.bottoneTesto}>Invia una notifica di prova</Text>
@@ -298,6 +356,11 @@ const styles = StyleSheet.create({
   rigaEventoTesti: { flex: 1, minWidth: 0, gap: 2 },
   rigaEventoTitolo: { color: brand.colors.onSurface, fontWeight: "600", fontSize: 15 },
   rigaRiepilogo: { color: brand.colors.onSurface, fontSize: 14 },
+  stepperOrario: { flexDirection: "row", alignItems: "center", gap: 10 },
+  stepperTasto: { width: 40, height: 40, borderRadius: 20, backgroundColor: brand.colors.surfaceTertiary, alignItems: "center", justifyContent: "center" },
+  stepperTastoSpento: { opacity: 0.35 },
+  stepperSegno: { color: brand.colors.onSurface, fontSize: 22, fontWeight: "700", lineHeight: 26 },
+  stepperValore: { color: brand.colors.onSurface, fontSize: 17, fontWeight: "700", minWidth: 56, textAlign: "center" },
   rigaProviderNome: { color: brand.colors.onSurface, fontWeight: "600", width: 90 },
   inputPriorita: { backgroundColor: brand.colors.surfaceTertiary, color: brand.colors.onSurface, borderRadius: 10, padding: 6, width: 44, minHeight: 44, textAlign: "center" },
   inputModello: { flex: 1, minWidth: 0, minHeight: 44, backgroundColor: brand.colors.surfaceTertiary, color: brand.colors.onSurface, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, fontSize: 13 },

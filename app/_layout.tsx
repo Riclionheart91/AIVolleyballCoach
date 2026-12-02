@@ -3,6 +3,7 @@ import { Stack } from "expo-router";
 import { AuthProvider } from "@/src/context/AuthContext";
 import { applicaDimensioneTesto } from "@/src/lib/dimensioneTesto";
 import { BannerAggiornamento } from "@/src/components/BannerAggiornamento";
+import { PromptNotifiche } from "@/src/components/PromptNotifiche";
 import { avviaSincronizzazione } from "@/src/lib/codaOffline";
 
 // Dimensione del testo: segue il telefono (o la scelta fatta in Impostazioni). Va applicata prima del primo disegno.
@@ -38,6 +39,7 @@ export default function RootLayout() {
   return (
     <AuthProvider>
       <BannerAggiornamento />
+      <PromptNotifiche />
       <Stack screenOptions={{ headerShown: false, contentStyle: AREA_SICURA, ...INTESTAZIONE_SCURA }}>
         <Stack.Screen name="login" />
         <Stack.Screen name="crea-squadra" />

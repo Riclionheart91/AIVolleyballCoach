@@ -1,33 +1,12 @@
-// supabase/functions/notifica-certificati/index.ts
-//
-// Notifica push settimanale (venerdì mattina, vedi cron.job
-// "notifica_certificati_venerdi" nella migrazione 0064) sui certificati
-// medici scaduti o in scadenza entro 30 giorni (stessa soglia del
-// centro notifiche in-app, src/services/notifiche.ts).
-//
-// - Allenatore e vice-allenatore di una squadra ricevono UNA notifica
-//   con l'elenco di tutte le atlete della loro squadra interessate.
-// - Ogni atleta riceve una notifica solo per il PROPRIO certificato.
-//
-// Invocata dal database stesso (pg_cron + pg_net, vedi 0064), con la
-// chiave anon come bearer — è il pattern raccomandato da Supabase per
-// gli scheduled job (https://supabase.com/docs/guides/functions/schedule-functions):
-// verify_jwt controlla solo che il token sia un JWT valido del
-// progetto, non serve una sessione utente reale, quindi qui non si fa
-// nessun controllo su chi chiama.
-//
-// Invio push: libreria "@pushforge/builder", zero-dipendenze e basata
-// sulla sola Web Crypto API — a differenza del pacchetto "web-push" più
-// diffuso, che su Deno ha un bug noto di cifratura AES-GCM che rompe la
-// decodifica lato browser (https://github.com/denoland/deno/issues/23693).
-//
-// Chiave privata VAPID: NON è in questo file (finirebbe nel repository
-// Git dell'utente al prossimo "pubblica_aggiornamento.sh", che copia
-// anche supabase/functions/). Va impostata una sola volta come secret
-// della funzione con:
-//   supabase secrets set VAPID_PRIVATE_JWK='{"kty":"EC","crv":"P-256",...}'
-// La chiave pubblica invece non è un segreto (serve anche al browser
-// per l'iscrizione) ed è la stessa hardcoded in src/config.ts.
+// Notifica push sui certificati medici scaduti o in scadenza entro 30 giorni.
+// Invocata dal database ogni 15 minuti (pg_cron + pg_net, migrazione 0112) con la chiave pubblicabile come bearer.
+// Ogni chiamata guarda l'ORA ITALIANA (Europe/Rome, quindi anche con l'ora legale) e manda le notifiche solo a chi
+// ha scelto proprio quella fascia di 15 minuti (preferenze_notifiche, tipo 'certificati', orario_minuti; predefinito 09:00).
+// - Lunedi'-giovedi': solo certificati gia' scaduti.
+// - Venerdi': scaduti + in scadenza entro 30 giorni.
+// - Sabato e domenica: nessuna notifica.
+// Allenatore e vice ricevono UNA notifica con l'elenco; ogni atleta riceve solo quella sul PROPRIO certificato.
+// Chiave privata VAPID: secret VAPID_PRIVATE_JWK se presente, altrimenti Vault (leggi_vapid_privata, solo service role).
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { buildPushHTTPRequest } from "npm:@pushforge/builder@2";
@@ -44,6 +23,22 @@ async function caricaChiaveVapid(admin: ReturnType<typeof createClient>) {
 const VAPID_ADMIN_CONTACT = "mailto:lil.liu91@gmail.com";
 const BASE_URL_WEB = "/AIVolleyballCoach";
 const GIORNI_PREAVVISO_CERTIFICATO = 30; // stessa soglia di src/services/notifiche.ts
+const FUSO_ORARIO = "Europe/Rome";
+const PASSO_MINUTI = 15;
+const ORARIO_PREDEFINITO_MINUTI = 9 * 60;
+
+/** Giorno della settimana (inglese abbreviato, "Mon".."Sun") e minuti dalla mezzanotte, in ora italiana. */
+function oraItaliana(adesso: Date): { giorno: string; minutiDelGiorno: number } {
+  const parti = new Intl.DateTimeFormat("en-GB", {
+    timeZone: FUSO_ORARIO,
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(adesso);
+  const valore = (tipo: string) => parti.find((p) => p.type === tipo)?.value ?? "";
+  return { giorno: valore("weekday"), minutiDelGiorno: Number(valore("hour")) * 60 + Number(valore("minute")) };
+}
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -110,17 +105,39 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
 
   const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
-  await caricaChiaveVapid(admin);
 
-  // Modalita' "solo_scaduti": giro quotidiano che avvisa solo dei certificati gia' scaduti (quelli in scadenza restano al venerdi').
-  let soloScaduti = false;
-  try { soloScaduti = (await req.json())?.solo_scaduti === true; } catch { /* corpo vuoto: giro completo */ }
+  // Quando siamo? Sabato e domenica non si manda nulla; si lavora solo nella fascia di 15 minuti corrente.
+  const adesso = new Date();
+  const { giorno, minutiDelGiorno } = oraItaliana(adesso);
+  if (giorno === "Sat" || giorno === "Sun") {
+    return jsonResponse({ errore: false, messaggio: "Weekend: nessuna notifica.", giorno });
+  }
+  const fascia = Math.floor(minutiDelGiorno / PASSO_MINUTI) * PASSO_MINUTI;
+  const soloScaduti = giorno !== "Fri"; // il venerdi' c'e' anche l'elenco di chi sta per scadere
 
-  if (!VAPID_PRIVATE_JWK_RAW) {
-    console.warn("VAPID_PRIVATE_JWK non impostato: nessuna notifica verrà inviata. Vedi il commento in testa a questo file.");
+  // Chi ha scelto un orario proprio. Chi non ha scelto nulla riceve alle 09:00.
+  const orarioPersonale = new Map<string, number>();
+  const { data: preferenze, error: errorePreferenze } = await admin
+    .from("preferenze_notifiche")
+    .select("user_id, orario_minuti")
+    .eq("tipo", "certificati");
+  if (errorePreferenze) console.error("Lettura orari non riuscita: si usa l'orario predefinito per tutti.", errorePreferenze.message);
+  for (const r of (preferenze ?? []) as { user_id: string; orario_minuti: number | null }[]) {
+    if (r.orario_minuti != null) orarioPersonale.set(r.user_id, r.orario_minuti);
+  }
+  const vuoleOra = (userId: string) => (orarioPersonale.get(userId) ?? ORARIO_PREDEFINITO_MINUTI) === fascia;
+
+  const qualcunoInFascia = fascia === ORARIO_PREDEFINITO_MINUTI || [...orarioPersonale.values()].some((m) => m === fascia);
+  if (!qualcunoInFascia) {
+    return jsonResponse({ errore: false, messaggio: "Nessuno ha scelto questa fascia oraria.", giorno, fascia });
   }
 
-  const oggi = new Date();
+  await caricaChiaveVapid(admin);
+  if (!VAPID_PRIVATE_JWK_RAW) {
+    console.warn("Chiave VAPID non disponibile: nessuna notifica verra' inviata.");
+  }
+
+  const oggi = adesso;
   const soglia = soloScaduti
     ? oggi
     : new Date(oggi.getTime() + GIORNI_PREAVVISO_CERTIFICATO * 24 * 60 * 60 * 1000);
@@ -193,6 +210,7 @@ Deno.serve(async (req) => {
       .filter((m) => m.team_id === teamId && (m.ruolo === "allenatore" || m.ruolo === "vice_allenatore"))
       .map((m) => m.user_id);
     for (const uid of new Set(staffUserIds)) {
+      if (!vuoleOra(uid)) continue;
       for (const sub of abbonamentiPerUtente.get(uid) ?? []) accoda(sub, payloadStaff);
     }
 
@@ -205,6 +223,7 @@ Deno.serve(async (req) => {
         url: `${BASE_URL_WEB}/atleta/${a.id}`,
       };
       for (const m of membroAtleta) {
+        if (!vuoleOra(m.user_id)) continue;
         for (const sub of abbonamentiPerUtente.get(m.user_id) ?? []) accoda(sub, payloadAtleta);
       }
     }
@@ -218,6 +237,8 @@ Deno.serve(async (req) => {
     squadreCoinvolte: atletePerTeam.size,
     notifichePushInviate: inviate,
     notifichePushFallite: fallite,
+    giorno,
+    fascia,
     vapidConfigurato: !!VAPID_PRIVATE_JWK_RAW,
   });
 });
