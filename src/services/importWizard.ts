@@ -6,7 +6,7 @@ import type { Athlete, RuoloCampo } from "@/src/types/database";
 /** Campi anagrafici che il wizard sa importare/aggiornare. */
 export type CampoImportabile =
   | "nome" | "cognome" | "codice_fiscale" | "ruolo_campo" | "numero_maglia" | "data_nascita"
-  | "telefono" | "email_contatto" | "numero_licenza" | "scadenza_certificato_medico";
+  | "telefono" | "email_contatto" | "numero_licenza" | "tesserino_pgs" | "scadenza_certificato_medico";
 
 export const CAMPI_IMPORTABILI: { campo: CampoImportabile; etichetta: string; obbligatorio: boolean }[] = [
   { campo: "nome", etichetta: "Nome", obbligatorio: true },
@@ -18,6 +18,7 @@ export const CAMPI_IMPORTABILI: { campo: CampoImportabile; etichetta: string; ob
   { campo: "telefono", etichetta: "Telefono", obbligatorio: false },
   { campo: "email_contatto", etichetta: "Email", obbligatorio: false },
   { campo: "numero_licenza", etichetta: "Numero di licenza", obbligatorio: false },
+  { campo: "tesserino_pgs", etichetta: "Tesserino PGS", obbligatorio: false },
   { campo: "scadenza_certificato_medico", etichetta: "Scadenza certificato medico", obbligatorio: false },
 ];
 
@@ -42,7 +43,8 @@ const SINONIMI: Record<CampoImportabile, string[]> = {
   data_nascita: ["datanascita", "nascita", "dob", "dateofbirth", "birthdate"],
   telefono: ["telefono", "cellulare", "phone", "mobile", "tel"],
   email_contatto: ["email", "mail", "emailaddress"],
-  numero_licenza: ["numerolicenza", "licenza", "license", "numerotessera", "tessera"],
+  numero_licenza: ["numerolicenza", "licenza", "license"],
+  tesserino_pgs: ["tesserinopgs", "tesserapgs", "tesseramentopgs", "tesserino", "numerotessera", "tessera", "pgs"],
   scadenza_certificato_medico: ["scadenzacertificatomedico", "certificatomedico", "certmedico", "scadenzacertmedico", "medicalcertificate"],
 };
 
@@ -60,7 +62,7 @@ const MAPPATURA_RUOLO_CAMPO: Record<string, RuoloCampo> = {
   "libero": "Libero",
 };
 
-function normalizza(testo: string): string {
+export function normalizza(testo: string): string {
   return testo
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "") // rimuove accenti
     .toLowerCase()
@@ -124,6 +126,39 @@ export function abbinaColonneAutomaticamente(intestazioni: string[]): Record<Cam
   return risultato;
 }
 
+/** Scelte fatte a mano in importazioni precedenti: campo -> nome della colonna (null = "Nessuna corrispondenza" voluta). */
+export type AbbinamentiSalvati = Partial<Record<CampoImportabile, string | null>>;
+
+/**
+ * Sovrascrive il riconoscimento automatico con gli abbinamenti ricordati. Una colonna ricordata vale solo se nel nuovo file
+ * esiste ancora (stesso nome, anche con maiuscole/spazi diversi); altrimenti resta la proposta automatica.
+ * Restituisce anche quali campi sono stati presi dalla memoria.
+ */
+export function applicaAbbinamentiSalvati(
+  automatici: Record<CampoImportabile, string | null>,
+  salvati: AbbinamentiSalvati,
+  intestazioni: string[],
+): { mappatura: Record<CampoImportabile, string | null>; ricordati: Set<CampoImportabile> } {
+  const mappatura = { ...automatici };
+  const ricordati = new Set<CampoImportabile>();
+  for (const { campo } of CAMPI_IMPORTABILI) {
+    if (!(campo in salvati)) continue;
+    const colonna = salvati[campo];
+    if (colonna === null) {
+      mappatura[campo] = null;
+      ricordati.add(campo);
+      continue;
+    }
+    if (colonna === undefined) continue;
+    const presente = intestazioni.find((h) => h === colonna) ?? intestazioni.find((h) => normalizza(h) === normalizza(colonna));
+    if (presente) {
+      mappatura[campo] = presente;
+      ricordati.add(campo);
+    }
+  }
+  return { mappatura, ricordati };
+}
+
 /** Trova la colonna "Impiego" (o simili) per il filtro automatico staff/giocatrici, con lo stesso criterio elastico di sopra. */
 export function trovaColonnaFiltroTipoPersona(intestazioni: string[]): string | null {
   const normalizzati = SINONIMI_FILTRO_TIPO_PERSONA.map(normalizza);
@@ -160,6 +195,7 @@ function valoreTestualeCampo(a: Athlete, campo: CampoImportabile): string {
     case "telefono": return a.telefono ?? "";
     case "email_contatto": return a.email_contatto ?? "";
     case "numero_licenza": return a.numero_licenza ?? "";
+    case "tesserino_pgs": return a.tesserino_pgs ?? "";
     case "scadenza_certificato_medico": return a.scadenza_certificato_medico ?? "";
   }
 }
@@ -272,6 +308,7 @@ export async function eseguiImportWizard(teamId: string, righe: RigaAnalizzata[]
           numero_maglia: riga.datiFile.numero_maglia ? Number(riga.datiFile.numero_maglia) || null : null,
           data_nascita: riga.datiFile.data_nascita || null,
           numero_licenza: riga.datiFile.numero_licenza || null,
+          tesserino_pgs: riga.datiFile.tesserino_pgs || null,
           scadenza_certificato_medico: riga.datiFile.scadenza_certificato_medico || null,
           telefono: riga.datiFile.telefono || null,
           email_contatto: riga.datiFile.email_contatto || null,

@@ -8,6 +8,7 @@ import { elencaAtlete } from "@/src/services/athletes";
 import {
   CAMPI_IMPORTABILI,
   abbinaColonneAutomaticamente,
+  applicaAbbinamentiSalvati,
   analizzaRighe,
   eseguiImportWizard,
   leggiFileExcel,
@@ -18,6 +19,10 @@ import {
 } from "@/src/services/importWizard";
 import { brand } from "@/src/config";
 import { avvisa } from "@/src/lib/confermaAzione";
+import { MenuATendina, type OpzioneMenu } from "@/src/components/MenuATendina";
+import { leggiAbbinamentiSalvati, salvaAbbinamenti } from "@/src/lib/memoriaAbbinamenti";
+
+const ETICHETTE_CAMPI = Object.fromEntries(CAMPI_IMPORTABILI.map((c) => [c.campo, c.etichetta])) as Record<CampoImportabile, string>;
 
 type Passo = "scelta_file" | "abbinamento" | "revisione" | "completato";
 
@@ -29,6 +34,9 @@ export default function ImportaAtlete() {
   const [mappatura, setMappatura] = useState<Record<CampoImportabile, string | null> | null>(null);
   const [righeAnalizzate, setRigheAnalizzate] = useState<RigaAnalizzata[]>([]);
   const [esito, setEsito] = useState<{ create: number; aggiornate: number; errori: number } | null>(null);
+  // Campi scelti a mano in questa importazione (da ricordare) e campi presi dalla memoria delle importazioni precedenti.
+  const [modificati, setModificati] = useState<Set<CampoImportabile>>(new Set());
+  const [ricordati, setRicordati] = useState<Set<CampoImportabile>>(new Set());
 
   async function scegliFile() {
     setCaricamento(true);
@@ -59,8 +67,13 @@ export default function ImportaAtlete() {
         return;
       }
 
+      const automatici = abbinaColonneAutomaticamente(letto.intestazioni);
+      const salvati = team ? await leggiAbbinamentiSalvati(team.id) : {};
+      const { mappatura: iniziale, ricordati: daMemoria } = applicaAbbinamentiSalvati(automatici, salvati, letto.intestazioni);
       setFileLetto(letto);
-      setMappatura(abbinaColonneAutomaticamente(letto.intestazioni));
+      setMappatura(iniziale);
+      setRicordati(daMemoria);
+      setModificati(new Set());
       setPasso("abbinamento");
     } catch (e) {
       avvisa("Errore nella lettura del file", (e as Error).message);
@@ -69,10 +82,25 @@ export default function ImportaAtlete() {
     }
   }
 
+  function scegliColonna(campo: CampoImportabile, colonna: string | null) {
+    if (!mappatura) return;
+    setMappatura({ ...mappatura, [campo]: colonna });
+    setModificati((prev) => new Set(prev).add(campo));
+  }
+
+  /** Primo valore non vuoto della colonna, per far vedere cosa contiene. */
+  function esempio(colonna: string | null): string | null {
+    if (!colonna || !fileLetto) return null;
+    const riga = fileLetto.righe.find((r) => (r[colonna] ?? "").trim() !== "");
+    return riga ? riga[colonna] : null;
+  }
+
   async function confermaAbbinamento() {
     if (!team || !fileLetto || !mappatura) return;
     setCaricamento(true);
     try {
+      // Le scelte fatte a mano si ricordano per le prossime importazioni.
+      await salvaAbbinamenti(team.id, mappatura, modificati);
       const atlete = await elencaAtlete(team.id);
       const colonnaFiltro = trovaColonnaFiltroTipoPersona(fileLetto.intestazioni);
       setRigheAnalizzate(analizzaRighe(fileLetto.righe, mappatura, atlete, colonnaFiltro));
@@ -123,36 +151,56 @@ export default function ImportaAtlete() {
         </View>
       )}
 
-      {passo === "abbinamento" && fileLetto && mappatura && (
-        <View style={styles.card}>
-          <Text style={styles.titolo}>2. Abbina le colonne</Text>
-          <Text style={styles.nota}>Ho provato ad abbinare da solo quello che riconoscevo. Controlla e correggi dove serve — "Nessuna corrispondenza" salta quel campo per tutte le righe.</Text>
-
-          {CAMPI_IMPORTABILI.map(({ campo, etichetta, obbligatorio }) => (
-            <View key={campo} style={styles.rigaMappatura}>
-              <Text style={styles.rigaMappaturaLabel}>{etichetta}{obbligatorio ? " *" : ""}</Text>
-              <View style={styles.selettoreRiga}>
-                <Pressable
-                  onPress={() => setMappatura({ ...mappatura, [campo]: null })}
-                  style={[styles.chip, mappatura[campo] === null && styles.chipAttivo]}
-                >
-                  <Text style={[styles.chipTesto, mappatura[campo] === null && styles.chipTestoAttivo]}>Nessuna corrispondenza</Text>
-                </Pressable>
-                {fileLetto.intestazioni.map((h) => (
-                  <Pressable key={h} onPress={() => setMappatura({ ...mappatura, [campo]: h })} style={[styles.chip, mappatura[campo] === h && styles.chipAttivo]}>
-                    <Text style={[styles.chipTesto, mappatura[campo] === h && styles.chipTestoAttivo]}>{h}</Text>
-                  </Pressable>
-                ))}
+      {passo === "abbinamento" && fileLetto && mappatura && (() => {
+        const opzioni: OpzioneMenu[] = [
+          { valore: null, etichetta: "— Nessuna colonna —" },
+          ...fileLetto.intestazioni.map((h) => ({ valore: h, etichetta: h })),
+        ];
+        const abbinati = CAMPI_IMPORTABILI.filter((c) => mappatura[c.campo] !== null).length;
+        const mancaObbligatorio = !mappatura.nome || !mappatura.cognome;
+        return (
+          <View style={{ gap: 14 }}>
+            <View style={styles.card}>
+              <Text style={styles.titolo}>2. Abbina le colonne</Text>
+              <Text style={styles.nota}>
+                Per ogni dato dell'anagrafica scegli la colonna del file che lo contiene. Ho abbinato quello che riconoscevo; se cambi un abbinamento a mano
+                lo ricordo per le prossime importazioni.
+              </Text>
+              <View style={styles.riepilogo}>
+                <Text style={styles.riepilogoTesto}>{abbinati} di {CAMPI_IMPORTABILI.length} dati abbinati · {fileLetto.righe.length} righe nel file</Text>
               </View>
             </View>
-          ))}
 
-          <Pressable style={styles.bottone} onPress={confermaAbbinamento} disabled={caricamento || !mappatura.nome || !mappatura.cognome}>
-            {caricamento ? <ActivityIndicator color="#000" /> : <Text style={styles.bottoneTesto}>Continua ({fileLetto.righe.length} righe nel file)</Text>}
-          </Pressable>
-          {(!mappatura.nome || !mappatura.cognome) && <Text style={styles.erroreTesto}>Nome e Cognome sono obbligatori.</Text>}
-        </View>
-      )}
+            <View style={styles.card}>
+              {CAMPI_IMPORTABILI.map(({ campo, etichetta, obbligatorio }, i) => {
+                const colonna = mappatura[campo];
+                const es = esempio(colonna);
+                return (
+                  <View key={campo} style={[styles.rigaMappatura, i === 0 && styles.rigaMappaturaPrima]}>
+                    <View style={styles.rigaMappaturaTesta}>
+                      <Text style={styles.rigaMappaturaLabel}>{etichetta}{obbligatorio ? " *" : ""}</Text>
+                      {ricordati.has(campo) && !modificati.has(campo) && <Text style={styles.badgeRicordato}>ricordato</Text>}
+                    </View>
+                    <MenuATendina
+                      valore={colonna}
+                      opzioni={opzioni}
+                      onChange={(v) => scegliColonna(campo, v)}
+                      etichettaAccessibilita={`Colonna per ${etichetta}`}
+                      testID={`abbina-${campo}`}
+                    />
+                    {es !== null && <Text style={styles.esempio} numberOfLines={1}>Esempio: {es}</Text>}
+                  </View>
+                );
+              })}
+            </View>
+
+            <Pressable style={[styles.bottone, (caricamento || mancaObbligatorio) && { opacity: 0.5 }]} onPress={confermaAbbinamento} disabled={caricamento || mancaObbligatorio}>
+              {caricamento ? <ActivityIndicator color="#000" /> : <Text style={styles.bottoneTesto}>Continua</Text>}
+            </Pressable>
+            {mancaObbligatorio && <Text style={styles.erroreTesto}>Nome e Cognome sono obbligatori.</Text>}
+          </View>
+        );
+      })()}
 
       {passo === "revisione" && (
         <View style={{ gap: 16 }}>
@@ -177,7 +225,7 @@ export default function ImportaAtlete() {
                       <Text style={styles.rigaAtletaNome}>{riga.datiFile.nome} {riga.datiFile.cognome}</Text>
                       {riga.campiDiversi.map((c) => (
                         <Text key={c.campo} style={styles.rigaAtletaDiff}>
-                          {c.campo}: <Text style={styles.diffVecchio}>{c.valoreAttuale || "(vuoto)"}</Text> → <Text style={styles.diffNuovo}>{c.valoreFile}</Text>
+                          {ETICHETTE_CAMPI[c.campo]}: <Text style={styles.diffVecchio}>{c.valoreAttuale || "(vuoto)"}</Text> → <Text style={styles.diffNuovo}>{c.valoreFile}</Text>
                         </Text>
                       ))}
                     </View>
@@ -242,13 +290,14 @@ const styles = StyleSheet.create({
   bottone: { backgroundColor: brand.colors.brand, padding: 12, borderRadius: 8, alignItems: "center" },
   bottoneTesto: { color: "#000", fontWeight: "700" },
   erroreTesto: { color: brand.colors.error, fontSize: 12 },
-  rigaMappatura: { gap: 6, borderTopWidth: 1, borderTopColor: brand.colors.border, paddingTop: 10 },
-  rigaMappaturaLabel: { color: brand.colors.onSurface, fontWeight: "600", fontSize: 13 },
-  selettoreRiga: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  chip: { paddingVertical: 5, paddingHorizontal: 10, borderRadius: 14, backgroundColor: brand.colors.surfaceTertiary },
-  chipAttivo: { backgroundColor: brand.colors.brand },
-  chipTesto: { color: brand.colors.onSurfaceSecondary, fontSize: 12 },
-  chipTestoAttivo: { color: "#000", fontWeight: "700" },
+  riepilogo: { alignSelf: "flex-start", backgroundColor: brand.colors.surfaceTertiary, borderRadius: 999, paddingVertical: 5, paddingHorizontal: 12 },
+  riepilogoTesto: { color: brand.colors.onSurfaceSecondary, fontSize: 12, fontWeight: "600" },
+  rigaMappatura: { gap: 6, borderTopWidth: 1, borderTopColor: brand.colors.border, paddingTop: 12, paddingBottom: 4 },
+  rigaMappaturaPrima: { borderTopWidth: 0, paddingTop: 0 },
+  rigaMappaturaTesta: { flexDirection: "row", alignItems: "center", gap: 8 },
+  rigaMappaturaLabel: { color: brand.colors.onSurface, fontWeight: "700", fontSize: 14 },
+  badgeRicordato: { color: brand.colors.brand, fontSize: 11, fontWeight: "700", borderWidth: 1, borderColor: brand.colors.brand, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 1 },
+  esempio: { color: brand.colors.muted, fontSize: 12 },
   rigaAtleta: { flexDirection: "row", gap: 10, paddingVertical: 8, borderTopWidth: 1, borderTopColor: brand.colors.border },
   rigaAtletaNome: { color: brand.colors.onSurface, fontWeight: "600" },
   rigaAtletaDiff: { color: brand.colors.muted, fontSize: 12 },

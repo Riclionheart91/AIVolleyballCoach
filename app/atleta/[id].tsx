@@ -30,6 +30,7 @@ export default function SchedaAtleta() {
   const [dataNascita, setDataNascita] = useState("");
   const [codiceFiscale, setCodiceFiscale] = useState("");
   const [numeroLicenza, setNumeroLicenza] = useState("");
+  const [tesserinoPgs, setTesserinoPgs] = useState("");
   const [scadenzaCertMedico, setScadenzaCertMedico] = useState("");
   const [telefono, setTelefono] = useState("");
   const [emailContatto, setEmailContatto] = useState("");
@@ -47,7 +48,7 @@ export default function SchedaAtleta() {
     setNome(a.nome); setCognome(a.cognome); setRuoloCampo(a.ruolo_campo);
     setNumeroMaglia(a.numero_maglia != null ? String(a.numero_maglia) : "");
     setDataNascita(a.data_nascita ?? ""); setCodiceFiscale(a.codice_fiscale ?? "");
-    setNumeroLicenza(a.numero_licenza ?? ""); setScadenzaCertMedico(a.scadenza_certificato_medico ?? "");
+    setNumeroLicenza(a.numero_licenza ?? ""); setTesserinoPgs(a.tesserino_pgs ?? ""); setScadenzaCertMedico(a.scadenza_certificato_medico ?? "");
     setTelefono(a.telefono ?? ""); setEmailContatto(a.email_contatto ?? ""); setNotePersonali(a.note_personali ?? "");
   }
 
@@ -55,7 +56,7 @@ export default function SchedaAtleta() {
     nome !== atleta.nome || cognome !== atleta.cognome || ruoloCampo !== atleta.ruolo_campo ||
     numeroMaglia !== (atleta.numero_maglia != null ? String(atleta.numero_maglia) : "") ||
     dataNascita !== (atleta.data_nascita ?? "") || codiceFiscale !== (atleta.codice_fiscale ?? "") ||
-    numeroLicenza !== (atleta.numero_licenza ?? "") || scadenzaCertMedico !== (atleta.scadenza_certificato_medico ?? "") ||
+    numeroLicenza !== (atleta.numero_licenza ?? "") || tesserinoPgs !== (atleta.tesserino_pgs ?? "") || scadenzaCertMedico !== (atleta.scadenza_certificato_medico ?? "") ||
     telefono !== (atleta.telefono ?? "") || emailContatto !== (atleta.email_contatto ?? "") || notePersonali !== (atleta.note_personali ?? "")
   );
 
@@ -75,7 +76,7 @@ export default function SchedaAtleta() {
         nome: nome.trim(), cognome: cognome.trim(), ruolo_campo: ruoloCampo,
         numero_maglia: numeroMaglia ? Number(numeroMaglia) || null : null,
         data_nascita: dataNascita || null, codice_fiscale: codiceFiscale.trim() || null,
-        numero_licenza: numeroLicenza.trim() || null, scadenza_certificato_medico: scadenzaCertMedico || null,
+        numero_licenza: numeroLicenza.trim() || null, tesserino_pgs: tesserinoPgs.trim() || null, scadenza_certificato_medico: scadenzaCertMedico || null,
         telefono: telefono.trim() || null, email_contatto: emailContatto.trim() || null, note_personali: notePersonali.trim() || null,
       });
       setAtleta(aggiornato);
@@ -161,6 +162,7 @@ export default function SchedaAtleta() {
             <Campo etichetta="Data di nascita (AAAA-MM-GG)"><TextInput style={styles.input} value={dataNascita} onChangeText={setDataNascita} placeholder="2010-05-20" placeholderTextColor={brand.colors.muted} /></Campo>
             <Campo etichetta="Codice fiscale"><TextInput style={styles.input} autoCapitalize="characters" value={codiceFiscale} onChangeText={setCodiceFiscale} placeholderTextColor={brand.colors.muted} /></Campo>
             <Campo etichetta="Numero di licenza"><TextInput style={styles.input} value={numeroLicenza} onChangeText={setNumeroLicenza} placeholderTextColor={brand.colors.muted} /></Campo>
+            <Campo etichetta="Tesserino PGS"><TextInput style={styles.input} autoCapitalize="characters" value={tesserinoPgs} onChangeText={setTesserinoPgs} placeholderTextColor={brand.colors.muted} /></Campo>
             <Campo etichetta="Scadenza certificato medico (AAAA-MM-GG)"><TextInput style={styles.input} value={scadenzaCertMedico} onChangeText={setScadenzaCertMedico} placeholder="2027-06-30" placeholderTextColor={brand.colors.muted} /></Campo>
             <Campo etichetta="Telefono"><TextInput style={styles.input} keyboardType="phone-pad" value={telefono} onChangeText={setTelefono} placeholderTextColor={brand.colors.muted} /></Campo>
             <Campo etichetta="Email"><TextInput style={styles.input} autoCapitalize="none" keyboardType="email-address" value={emailContatto} onChangeText={setEmailContatto} placeholderTextColor={brand.colors.muted} /></Campo>
@@ -229,6 +231,7 @@ export default function SchedaAtleta() {
                 <RigaSolaLettura etichetta="Data di nascita" valore={atleta.data_nascita} />
                 <RigaSolaLettura etichetta="Codice fiscale" valore={atleta.codice_fiscale} />
                 <RigaSolaLettura etichetta="Numero di licenza" valore={atleta.numero_licenza} />
+                <RigaSolaLettura etichetta="Tesserino PGS" valore={atleta.tesserino_pgs ?? null} />
                 <RigaSolaLettura etichetta="Scadenza certificato medico" valore={atleta.scadenza_certificato_medico} />
                 <RigaSolaLettura etichetta="Telefono" valore={atleta.telefono} />
                 <RigaSolaLettura etichetta="Email" valore={atleta.email_contatto} />

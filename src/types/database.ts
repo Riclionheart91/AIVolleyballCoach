@@ -40,6 +40,8 @@ export interface Athlete {
   data_nascita: string | null;
   codice_fiscale: string | null;
   numero_licenza: string | null;
+  /** Numero del tesserino PGS (migrazione 0113). */
+  tesserino_pgs?: string | null;
   scadenza_certificato_medico: string | null;
   /** Avviso WhatsApp del certificato: per quale scadenza è stato mandato e fino a quando la notifica resta nascosta (migrazione 0100). */
   certificato_avviso_scadenza?: string | null;

@@ -48,6 +48,7 @@ export interface InputAtleta {
   ruolo_campo: RuoloCampo | null;
   codice_fiscale?: string | null;
   numero_licenza?: string | null;
+  tesserino_pgs?: string | null;
   scadenza_certificato_medico?: string | null;
   telefono?: string | null;
   email_contatto?: string | null;
